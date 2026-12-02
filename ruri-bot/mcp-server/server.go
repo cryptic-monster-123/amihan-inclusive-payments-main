@@ -174,8 +174,10 @@ func (s *Server) plan(tool string, args map[string]any) (*callPlan, map[string]a
 			p.path += "/core/deposits"
 		case "draft_loan_packet": // ADR 0008: a proposal only; the app records it and waits for an officer
 			p.method, p.path, p.body = http.MethodPost, p.path+"/proposals/draft_loan_packet", map[string]any{}
+			// Only the plain note, never the status code or raw timestamp: Hermes repeated them even
+			// when SOUL.md said not to (H23/H24 re-run), so it gets nothing to repeat.
 			p.shape = func(m map[string]any) map[string]any {
-				return pick(m, "case_id", "proposal_id", "tool", "status", "expires_at", "note")
+				return pick(m, "case_id", "proposal_id", "note")
 			}
 		}
 		return p, logged, nil
