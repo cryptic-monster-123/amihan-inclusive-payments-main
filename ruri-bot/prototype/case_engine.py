@@ -216,6 +216,7 @@ class CaseState(_Strict):
     application: Optional[dict] = None      # the borrower's application message, as written (borrower_chat only)
     outbox: tuple[dict, ...] = ()           # borrower follow-ups on their way out of the app: queued, sent, held, cancelled
     proposals: tuple[dict, ...] = ()        # ADR 0008: write-tool proposals: waiting, applied, rejected, expired
+    last_at: Optional[str] = None           # when the latest event on the Case timeline was written
 
 
 class DecisionGuardError(ValueError):
@@ -1627,7 +1628,7 @@ class CaseEngine:
                          pending_questions=tuple(pending), plans=tuple(plans), open_needs=tuple(open_needs),
                          loop=_loop_metrics(plans, open_needs),
                          opened_via=o.get("opened_via", "officer_screen"), application=application,
-                         outbox=tuple(outbox.values()), proposals=tuple(proposals.values()))
+                         outbox=tuple(outbox.values()), proposals=tuple(proposals.values()), last_at=evs[-1].at)
 
     def metrics(self, case_id: str) -> metrics_mod.CaseMetrics:
         """Per-case metrics, replayed from the Case timeline (see metrics.py)."""
@@ -1713,5 +1714,10 @@ class CaseEngine:
                         "more_info_requested": st.open_request is not None,
                         "replies": len(st.replies), "replies_for_officer": st.replies_for_officer,
                         "next": st.plans[-1]["outcome"]["next"] if st.plans and st.plans[-1]["outcome"] else None,
-                        "loop": st.loop})
+                        "loop": st.loop,
+                        # what needs an officer, for the worklist: counts from the timeline, no ranking
+                        "open_needs": len(st.open_needs),
+                        "flags": len(st.visits[-1].loan_file.get("flags", [])) if st.visits else 0,
+                        "waiting_approvals": sum(1 for p in st.proposals if p["status"] == "waiting"),
+                        "last_at": st.last_at})
         return out
