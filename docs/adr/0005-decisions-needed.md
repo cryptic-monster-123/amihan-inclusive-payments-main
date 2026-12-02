@@ -19,6 +19,6 @@ Status: **decided 2026-12-02.** ADR 0005 is accepted; the answers are recorded i
 - Hermes eval cases listed in ADR 0005 (unknown Telegram user denied; approve/decline refused with no tool call; out-of-scope question answered "not covered"; instruction-like document text flagged, not obeyed; every fact cited).
 
 ## Not in scope for ADR 0005
-- Officer-approved write tools (`attach_document`, `update_checklist`, `draft_loan_packet`, `queue_borrower_sms`). They need their own decision on how an officer's confirmation reaches the server.
+- Officer-approved write tools (`attach_document`, `update_checklist`, `draft_loan_packet`, `queue_borrower_sms`). They need their own decision on how an officer's confirmation reaches the server: see ADR 0008 (proposed).
 - Borrower SMS channel: deferred.
 - ADR 0004 (supervised autonomy for borrower follow-ups): separate decision.
