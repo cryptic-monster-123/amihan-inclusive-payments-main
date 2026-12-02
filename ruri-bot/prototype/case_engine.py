@@ -1285,6 +1285,22 @@ class CaseEngine:
                                     "send a new key for a new application")
         return st
 
+    def sample_document_images(self, case_id: str) -> dict[str, Path]:
+        """Document name on this Case -> the synthetic sample image with the same content, for the
+        officer view. Matched by the sha256 recorded on the Case timeline, never by file name, so a
+        real upload named like a sample matches nothing. Document bytes themselves are never kept:
+        only synthetic samples (which live in samples_20) can be shown. Reads only."""
+        index, out = sample_sidecar_index(), {}
+        for e in self.events(case_id):
+            if e.kind == "documents_submitted":
+                for f in e.payload["files"]:
+                    side = index.get(f["sha256"])
+                    if side is not None and side.with_suffix(".png").is_file():
+                        out[f["name"]] = side.with_suffix(".png")
+                    else:
+                        out.pop(f["name"], None)  # a later non-sample file with the same name
+        return out
+
     def _describe(self, paths) -> list[dict]:
         return [{"name": Path(p).name, "path": str(p), "sha256": hashlib.sha256(Path(p).read_bytes()).hexdigest()}
                 for p in paths]

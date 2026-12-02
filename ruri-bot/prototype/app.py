@@ -843,6 +843,9 @@ def _engine_view(st) -> JSONResponse:
                                     "application": st.application, **_follow_ups_for(st),
                                     # ADR 0008: write-tool proposals, for officers only
                                     "proposals": list(st.proposals) if _is_officer() else [],
+                                    # documents the officer can see as images: synthetic samples only
+                                    "document_previews": sorted(eng.sample_document_images(st.case_id))
+                                    if _is_officer() else [],
                                     "replies": _replies_for(st), "replies_for_officer": st.replies_for_officer,
                                     "metrics": eng.metrics(st.case_id).model_dump(mode="json")})
 
@@ -1151,6 +1154,20 @@ def engine_policy_search(case_id: str, body: OfficerSearchRequest):
     eng, _ = _engine()
     res = _engine_call(eng.record_officer_search, case_id, body.officer, body.q, k=max(1, min(body.k, 20)))
     return res.model_dump(mode="json")
+
+
+@app.get("/v2/engine/cases/{case_id}/document-images/{name}")
+def engine_document_image(case_id: str, name: str):
+    """Officer-only (gate.py): a document on this Case shown as an image, when its content is a
+    synthetic sample (matched by sha256 on the Case timeline). Uploaded bytes are never kept, so any
+    other document answers 404. The name is only a key into the Case's own documents; no path
+    input reaches the disk."""
+    eng, _ = _engine()
+    images = _engine_call(eng.sample_document_images, case_id)
+    if name not in images:
+        raise HTTPException(404, "File not kept: RuriBot keeps the reading of an uploaded document, not the file. "
+                                 "Only synthetic sample documents can be shown.")
+    return FileResponse(images[name], media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
 
 
 @app.get("/v2/engine/cases/{case_id}/core/{what}")

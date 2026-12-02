@@ -77,6 +77,15 @@
   #names { margin:10px 0 0; padding-left:18px; color:var(--ink-2); font-size:14px; text-align:left; }
   .loopneed { margin-bottom:6px; }
   /* the intake queue holds 20 cases: cap it so the opening row stays balanced */
+  /* document previews: a thumbnail next to its reading, full size on click */
+  button.docthumb { display:block; margin-top:8px; padding:0; border:1px solid var(--hair); border-radius:8px; background:var(--paper);
+    box-shadow:none; cursor:zoom-in; overflow:hidden; }
+  button.docthumb:hover { border-color:var(--h-teal-700); background:var(--paper); box-shadow:none; }
+  button.docthumb img { display:block; height:72px; width:auto; max-width:140px; object-fit:cover; }
+  .docnote { margin:6px 0 0; font-size:12.5px; }
+  dialog.docview { max-width:min(94vw, 920px); border:0; border-radius:var(--r-lg); padding:16px 18px; box-shadow:var(--shadow-lg, 0 10px 40px rgba(0,0,0,.25)); }
+  dialog.docview::backdrop { background:rgba(18,18,18,.55); }
+  dialog.docview img { display:block; max-width:100%; max-height:78vh; margin:0 auto; border:1px solid var(--hair); border-radius:8px; }
   /* the worklist: one table, the columns an officer acts on, no sideways scrolling */
   table.wl td.cid { font:13px/1.4 var(--mono); white-space:nowrap; color:var(--ink); }
   table.wl td.who { min-width:9em; }
@@ -283,6 +292,11 @@ window.fetch = async (...a) => { const r = await _fetch(...a); if (r.status === 
       </section>
     </div>
 
+    <dialog class="docview" id="docView" aria-labelledby="docViewTitle">
+      <div class="row top between"><b id="docViewTitle"></b><button id="docViewClose" class="alt small" type="button">Close</button></div>
+      <p class="note" style="margin:6px 0 10px">Synthetic sample document, shown as received. The checks and flags are in the loan file.</p>
+      <img id="docViewImg" alt="">
+    </dialog>
     <div id="lf" hidden>
       <div class="casebar" id="caseBar" role="region" aria-label="Open loan file">
         <div class="who"><b id="cbName"></b><span class="id" id="cbId"></span><span id="cbStatus"></span>
@@ -1138,6 +1152,25 @@ function cited(list, ul) {
   });
 }
 
+// ---------- the document itself, next to its reading (synthetic samples only; eval case 30) ----------
+// Uploaded bytes are never kept, so only documents whose content is a synthetic sample can be shown.
+function docThumb(name, label) {
+  if (!(current.document_previews || []).includes(name))
+    return el('div', 'File not kept; reading only.', 'note docnote');
+  const src = '/v2/engine/cases/' + encodeURIComponent(current.engine_case_id) + '/document-images/' + encodeURIComponent(name);
+  const b = el('button', null, 'docthumb'); b.type = 'button'; b.title = 'View ' + name;
+  b.setAttribute('aria-label', 'View the document: ' + label);
+  const img = document.createElement('img'); img.src = src; img.alt = label + ' (synthetic sample)'; img.loading = 'lazy';
+  b.appendChild(img);
+  b.onclick = () => {
+    $('docViewImg').src = src; $('docViewImg').alt = img.alt; $('docViewTitle').textContent = label + ' · ' + name;
+    $('docView').showModal();
+  };
+  return b;
+}
+$('docViewClose').onclick = () => $('docView').close();
+$('docView').onclick = e => { if (e.target === $('docView')) $('docView').close(); };
+
 // ---------- the open file's sticky bar ----------
 function renderCaseBar() {
   const j = current, lf = j.rounds[roundIx].loan_file;
@@ -1189,7 +1222,9 @@ function renderOfficer() {
   const docs = $('lfDocs'); docs.replaceChildren();
   lf.document_matrix.forEach(d => {
     const tr = el('tr'); cell(tr, d.label); const td = el('td'); td.appendChild(pill(d.status)); tr.appendChild(td);
-    cell(tr, [d.file, d.reason].filter(Boolean).join(' - ') || '-'); const c = el('td'); c.appendChild(chips([d.clause])); tr.appendChild(c);
+    const fc = cell(tr, [d.file, d.reason].filter(Boolean).join(' - ') || '-');
+    if (d.file) fc.appendChild(docThumb(d.file, d.label));
+    const c = el('td'); c.appendChild(chips([d.clause])); tr.appendChild(c);
     docs.appendChild(tr);
   });
   $('lfUnrec').textContent = lf.unrecognised_files.length ? 'Not matched to any requirement: ' + lf.unrecognised_files.join(', ') : '';
