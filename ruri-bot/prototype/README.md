@@ -104,6 +104,7 @@ Every setting is listed, by name only, in `.env.example`. The ones that matter i
 | `LIVE_CAP_DAILY` / `LIVE_CAP_HOURLY_PER_CLIENT` | Caps on live AI calls (defaults 200 per 24 h, 30 per client per hour) |
 | `/v2/metrics/sheet` | Pilot metrics as Google Sheets values (one row per Case, process figures only) |
 | `CASE_RETENTION_DAYS` | Cases older than this are purged (default 30; `off` keeps them) |
+| `RURIBOT_SERVICE_ACCOUNTS` | Accounts that act for the assistant (ADR 0008): they may propose a change but never approve or reject one. Comma-separated; default (and when blank) `hermes-demo` |
 | `TELEGRAM_NOTIFY_BOT_TOKEN`, `TELEGRAM_NOTIFY_CHAT_IDS`, `RURIBOT_PUBLIC_URL` | Officer notices on Telegram when a borrower applies (ADR 0007). Off unless the token and chat IDs are set. Production only, never Preview |
 
 ## Borrower follow-ups (supervised autonomy, proposed)

@@ -104,15 +104,18 @@ EVENT_KINDS = ("case_opened", "documents_submitted", "lookup", "extraction", "ch
                # ADR 0006 (proposed): an officer asked for a translation of a borrower's reply
                "reply_translated",
                # ADR 0007: the app told the officers on Telegram that a borrower applied
-               "officer_notified")
+               "officer_notified",
+               # ADR 0008: a write tool's proposal, and what became of it (only an officer applies one)
+               "action_proposed", "action_approved", "action_rejected", "action_expired")
 MODEL_CALL_KEYS = {"call", "model", *model_usage.TOKEN_FIELDS, "cost_usd"}  # tokens and estimated cost only
 REFUSAL_KEYS = {"call", "reason", "calls_needed", "detail"}  # which call, why, how many: no names or files
 PLANNER_KINDS = ("plan", "plan_outcome")                    # written only by actor "planner", and it writes nothing else
 PERSON_KINDS = {"officer_viewed": "officer", "officer_decision": "officer", "officer_search": "officer",
                 "borrower_reply": "borrower", "application_received": "borrower",
-                "message_cancelled": "officer", "message_reviewed": "officer"}
+                "message_cancelled": "officer", "message_reviewed": "officer",
+                "action_approved": "officer", "action_rejected": "officer"}
 OFFICER_KINDS = ("officer_viewed", "officer_decision", "officer_search",  # the only kinds actor "officer" may write
-                 "message_sent", "message_cancelled", "message_reviewed")
+                 "message_sent", "message_cancelled", "message_reviewed", "action_approved", "action_rejected")
 # The dispatcher queues a borrower follow-up and sends or holds it, as autonomy.decide() says; it writes nothing else.
 # Only it queues or holds; a message is sent by the dispatcher (supervised) or by an officer (a held message).
 DISPATCHER_KINDS = ("message_queued", "message_sent", "message_held")
@@ -126,6 +129,16 @@ SEND_FAILED = "send_failed"
 OFFICER_SEARCH_KEYS = {"officer", "query", "corpus_sha256", "hits"}
 OFFICER_NOTIFIED_KEYS = {"notice", "channel", "recipients", "delivered", "error", "text"}  # never a token or chat ID
 CORE_LOOKUPS = ("customer", "loans", "deposits")  # officer reads of a Case's own borrower (ADR 0005)
+# ADR 0008: write tools only propose; an officer approves on the officer screen; then the app applies.
+WRITE_TOOLS = ("draft_loan_packet",)  # built so far; the others in CLAUDE.md come one at a time
+AGENT_KINDS = ("action_proposed",)    # the only kind actor "agent" (Hermes, through the MCP server) may write
+ACTION_PROPOSED_KEYS = {"proposal_id", "tool", "inputs", "inputs_sha256", "requested_by", "loan_file_sha256"}
+ACTION_APPROVED_KEYS = {"proposal_id", "officer", "inputs_sha256", "result"}
+ACTION_REJECTED_KEYS = {"proposal_id", "officer", "reason"}
+ACTION_EXPIRED_KEYS = {"proposal_id", "why"}
+EXPIRY_REASONS = ("older than one working day", "loan file changed", "case closed")
+PROPOSAL_TTL = timedelta(hours=10)    # one working day, like an officer session (gate.SESSION_SECONDS)
+PROPOSAL_ID_RE = re.compile(r"P-[0-9a-f]{12}")
 BORROWER_KINDS = ("documents_submitted", "borrower_reply", "application_received")  # the only kinds actor "borrower" may write
 BORROWER_REPLY_KEYS = {"reply_id", "text", "channel"}
 REPLY_INPUTS = ("text", "voice")  # typed, or spoken and checked by the borrower before sending (ADR 0006)
@@ -138,7 +151,7 @@ OFFICER_DECISIONS = ("approved", "declined", "more_info_requested")
 FINAL_DECISIONS = ("approved", "declined")
 OFFICER_DECISION_KEYS = {"officer", "decision", "reason", "items", "loan_file_sha256", "status", "underwriting_reviewed"}
 OFFICER_REQUEST_SOURCE = "solution.compose_officer_request"
-Actor = Literal["system", "borrower", "officer", "lookup", "process", "solution", "planner", "dispatcher"]
+Actor = Literal["system", "borrower", "officer", "lookup", "process", "solution", "planner", "dispatcher", "agent"]
 
 
 class _Strict(BaseModel):
@@ -202,6 +215,7 @@ class CaseState(_Strict):
     opened_via: str = "officer_screen"      # who started the Case: an officer, or the borrower applying by chat
     application: Optional[dict] = None      # the borrower's application message, as written (borrower_chat only)
     outbox: tuple[dict, ...] = ()           # borrower follow-ups on their way out of the app: queued, sent, held, cancelled
+    proposals: tuple[dict, ...] = ()        # ADR 0008: write-tool proposals: waiting, applied, rejected, expired
 
 
 class DecisionGuardError(ValueError):
@@ -546,6 +560,8 @@ class CaseEngine:
         if (kind in PERSON_KINDS and PERSON_KINDS[kind] != actor) or (actor == "officer" and kind not in OFFICER_KINDS) \
                 or (actor == "borrower" and kind not in BORROWER_KINDS) \
                 or (actor == "dispatcher" and kind not in DISPATCHER_KINDS) \
+                or ((actor == "agent") != (kind in AGENT_KINDS)) \
+                or (kind == "action_expired" and actor != "system") \
                 or (kind in ("message_queued", "message_held") and actor != "dispatcher") \
                 or ((kind in PLANNER_KINDS) != (actor == "planner")):
             raise DecisionGuardError(f"actor {actor!r} cannot write a {kind} event")
@@ -597,6 +613,17 @@ class CaseEngine:
                                             or payload["call"] not in model_usage.CALLS
                                             or payload["reason"] not in model_usage.REFUSAL_REASONS.values()):
             raise DecisionGuardError(f"live_call_refused payload must be {sorted(REFUSAL_KEYS)}, written by actor system")
+        if kind in ("action_proposed", "action_approved", "action_rejected", "action_expired"):
+            self._guard_action(kind, payload)
+            if kind == "action_rejected":
+                return  # the officer's own reason: checked for shape, not wording
+            if kind == "action_approved":
+                # what the app applied is code output: scanned like any agent text (not the officer's name)
+                for s in _strings(payload["result"]):
+                    m = solution.DECISION_WORDS.search(s)
+                    if m:
+                        raise DecisionGuardError(f"decision wording {m.group(0)!r} in what an approval applies")
+                return
         if kind == "officer_decision":
             # A person's decision and their own words: checked for shape, not for decision wording.
             if set(payload) != OFFICER_DECISION_KEYS:
@@ -614,6 +641,21 @@ class CaseEngine:
             raise DecisionGuardError("a loan file must carry officer_decision 'pending'")
         if kind == "officer_viewed" and set(payload) - {"officer", "loan_file_sha256", "status"}:
             raise DecisionGuardError("officer_viewed records who looked, not what they decided")
+
+    @staticmethod
+    def _guard_action(kind: str, payload: dict) -> None:
+        keys = {"action_proposed": ACTION_PROPOSED_KEYS, "action_approved": ACTION_APPROVED_KEYS,
+                "action_rejected": ACTION_REJECTED_KEYS, "action_expired": ACTION_EXPIRED_KEYS}[kind]
+        if set(payload) != keys or not PROPOSAL_ID_RE.fullmatch(str(payload["proposal_id"])):
+            raise DecisionGuardError(f"{kind} payload keys must be {sorted(keys)}, with a proposal ID")
+        if kind == "action_proposed" and (payload["tool"] not in WRITE_TOOLS or not isinstance(payload["inputs"], dict)):
+            raise DecisionGuardError(f"action_proposed tool must be one of {WRITE_TOOLS}")
+        if kind == "action_approved" and not isinstance(payload["result"], dict):
+            raise DecisionGuardError("action_approved result must be what the app applied")
+        if kind == "action_rejected" and (not isinstance(payload["reason"], str) or len(payload["reason"]) > 500):
+            raise DecisionGuardError("action_rejected reason is up to 500 characters")
+        if kind == "action_expired" and payload["why"] not in EXPIRY_REASONS:
+            raise DecisionGuardError(f"action_expired why must be one of {EXPIRY_REASONS}")
 
     @staticmethod
     def _guard_message(kind: str, payload: dict, actor: str) -> None:
@@ -841,6 +883,111 @@ class CaseEngine:
         return {"case_id": case_id, "what": what, "found": res.found,
                 **({} if res.found else {"note": "no record found"}),
                 "data_source": res.source, **out}
+
+    # ----- ADR 0008: write tools propose; an officer approves on the officer screen; the app applies -----
+    @staticmethod
+    def _inputs_sha(tool: str, inputs: dict) -> str:
+        return hashlib.sha256(_canon({"tool": tool, "inputs": inputs}).encode()).hexdigest()
+
+    @_operation_method
+    def propose_action(self, case_id: str, tool: str, inputs: dict, requested_by: str) -> dict:
+        """A write tool's call (Hermes, through the MCP server): recorded as a proposal on the Case
+        timeline, bound to the latest loan file. Nothing else changes. A retry of a waiting proposal
+        for the same thing on the same file returns that proposal (no duplicates)."""
+        if tool not in WRITE_TOOLS:
+            raise ValueError(f"tool must be one of {WRITE_TOOLS}")
+        if not isinstance(inputs, dict) or (tool == "draft_loan_packet" and inputs):
+            raise ValueError("draft_loan_packet takes no inputs besides the Case")
+        requested_by = (requested_by or "").strip()
+        if not requested_by or len(requested_by) > 80:
+            raise ValueError("who asked is required (max 80 characters)")
+        st = self.get(case_id)
+        if st.officer_decision != "pending":
+            raise CaseConflictError(f"case {case_id} is already closed ({st.officer_decision})")
+        if not st.visits:
+            raise CaseConflictError(f"case {case_id} has no loan file yet")
+        last = st.visits[-1]
+        sha = self._inputs_sha(tool, inputs)
+        now = self.clock()
+        for p in st.proposals:
+            if p["status"] == "waiting" and p["tool"] == tool and p["inputs_sha256"] == sha \
+                    and p["loan_file_sha256"] == last.loan_file_sha256 and now < datetime.fromisoformat(p["expires_at"]):
+                return p
+        pid = "P-" + uuid.uuid4().hex[:12]
+        self._append(case_id, last.visit, "agent", "action_proposed", f"mcp:{tool}", [last.loan_file["case_id"]],
+                     {"proposal_id": pid, "tool": tool, "inputs": inputs, "inputs_sha256": sha,
+                      "requested_by": requested_by, "loan_file_sha256": last.loan_file_sha256})
+        return next(p for p in self.get(case_id).proposals if p["proposal_id"] == pid)
+
+    def _waiting_proposal(self, st: CaseState, proposal_id: str) -> dict:
+        p = next((p for p in st.proposals if p["proposal_id"] == proposal_id), None)
+        if p is None:
+            raise KeyError(f"unknown proposal {proposal_id!r} on case {st.case_id}")
+        if p["status"] != "waiting":
+            raise CaseConflictError(f"proposal {proposal_id} is already {p['status']}")
+        return p
+
+    def _expire_if_stale(self, st: CaseState, p: dict) -> None:
+        """Closes a proposal that may no longer be applied, on the Case timeline, then refuses."""
+        why = ("case closed" if st.officer_decision != "pending"
+               else "loan file changed" if p["loan_file_sha256"] != st.visits[-1].loan_file_sha256
+               else "older than one working day" if self.clock() >= datetime.fromisoformat(p["expires_at"])
+               else None)
+        if why:
+            self._append(st.case_id, st.visits[-1].visit, "system", "action_expired", "proposals.expiry", [],
+                         {"proposal_id": p["proposal_id"], "why": why})
+            raise CaseConflictError(f"proposal {p['proposal_id']} can no longer be applied: {why}")
+
+    def _apply(self, st: CaseState, p: dict) -> dict:
+        """What an approved proposal does: code only, no model. draft_loan_packet: the latest loan
+        file as a packet for the officer, decision still pending."""
+        last = st.visits[-1]
+        md = self.markdown(st.case_id, last.visit)
+        head = ["# Draft loan packet (synthetic pilot)",
+                f"Case: {st.case_id} · {st.applicant}",
+                f"Loan file: visit {last.visit}, version {last.loan_file_sha256[:12]}",
+                f"Case status: {last.status.replace('_', ' ')}",
+                "Officer decision: pending. RuriBot prepares the file. The loan officer decides.", ""]
+        text = "\n".join(head) + "\n" + md
+        return {"packet": {"visit": last.visit, "loan_file_sha256": last.loan_file_sha256, "markdown": text,
+                           "sha256": hashlib.sha256(text.encode()).hexdigest()}}
+
+    @_operation_method
+    def apply_proposal(self, case_id: str, proposal_id: str, officer: str) -> CaseState:
+        """An officer, signed in on the officer screen, approves a proposal: the app applies exactly
+        what was proposed and records who approved it. Never the account that proposed it. A stale,
+        old or closed-Case proposal is closed as expired instead, and nothing is applied."""
+        officer = (officer or "").strip()
+        if not officer or len(officer) > 80:
+            raise ValueError("officer name required (max 80 characters)")
+        st = self.get(case_id)
+        p = self._waiting_proposal(st, proposal_id)
+        if officer == p["requested_by"]:
+            raise ValueError("the account that proposed a change cannot approve it; another officer must")
+        self._expire_if_stale(st, p)
+        if self._inputs_sha(p["tool"], p["inputs"]) != p["inputs_sha256"]:
+            raise DecisionGuardError("a proposal's inputs no longer match what was proposed")
+        result = self._apply(st, p)
+        self._append(case_id, st.visits[-1].visit, "officer", "action_approved", f"officer:{officer}",
+                     [st.visits[-1].loan_file["case_id"]],
+                     {"proposal_id": proposal_id, "officer": officer, "inputs_sha256": p["inputs_sha256"],
+                      "result": result})
+        return self.get(case_id)
+
+    @_operation_method
+    def refuse_proposal(self, case_id: str, proposal_id: str, officer: str, reason: str = "") -> CaseState:
+        """An officer rejects a proposal on the officer screen: nothing is applied, with their reason."""
+        officer = (officer or "").strip()
+        if not officer or len(officer) > 80:
+            raise ValueError("officer name required (max 80 characters)")
+        reason = (reason or "").strip()
+        if len(reason) > 500:
+            raise ValueError("reason is limited to 500 characters")
+        st = self.get(case_id)
+        p = self._waiting_proposal(st, proposal_id)
+        self._append(case_id, st.visits[-1].visit if st.visits else 1, "officer", "action_rejected",
+                     f"officer:{officer}", [], {"proposal_id": p["proposal_id"], "officer": officer, "reason": reason})
+        return self.get(case_id)
 
     # ----- running a visit: Plan -> Act -> Check -----
     def _run_visit(self, case_id: str, visit: int, intake: process.CaseIntake, as_of: date, reader: str,
@@ -1378,6 +1525,7 @@ class CaseEngine:
         plans, open_needs = [], []
         application = None
         outbox: dict[str, dict] = {}
+        proposals: dict[str, dict] = {}
         visits: dict[int, dict] = {}
         for e in evs:
             v = visits.setdefault(e.visit, {"visit": e.visit, "new_files": (), "superseded": (), "message": None})
@@ -1417,6 +1565,22 @@ class CaseEngine:
             elif e.kind == "message_reviewed" and e.payload["message_id"] in outbox:
                 outbox[e.payload["message_id"]]["review"] = {"verdict": e.payload["verdict"],
                                                              "officer": e.payload["officer"], "at": e.at}
+            elif e.kind == "action_proposed":
+                p = e.payload
+                proposals[p["proposal_id"]] = {
+                    **{k: p[k] for k in ("proposal_id", "tool", "inputs", "inputs_sha256", "requested_by",
+                                         "loan_file_sha256")},
+                    "visit": e.visit, "proposed_at": e.at,
+                    "expires_at": (datetime.fromisoformat(e.at) + PROPOSAL_TTL).isoformat(timespec="milliseconds"),
+                    "status": "waiting", "decided_by": None, "decided_at": None, "reason": None, "why": None,
+                    "result": None}
+            elif e.kind in ("action_approved", "action_rejected", "action_expired") \
+                    and e.payload["proposal_id"] in proposals:
+                p = proposals[e.payload["proposal_id"]]
+                p.update(status={"action_approved": "applied", "action_rejected": "rejected",
+                                 "action_expired": "expired"}[e.kind], decided_at=e.at,
+                         decided_by=e.payload.get("officer"), reason=e.payload.get("reason"),
+                         why=e.payload.get("why"), result=e.payload.get("result"))
             elif e.kind == "application_received":
                 application = {**e.payload, "at": e.at, "seq": e.seq}
             elif e.kind == "borrower_reply":
@@ -1463,7 +1627,7 @@ class CaseEngine:
                          pending_questions=tuple(pending), plans=tuple(plans), open_needs=tuple(open_needs),
                          loop=_loop_metrics(plans, open_needs),
                          opened_via=o.get("opened_via", "officer_screen"), application=application,
-                         outbox=tuple(outbox.values()))
+                         outbox=tuple(outbox.values()), proposals=tuple(proposals.values()))
 
     def metrics(self, case_id: str) -> metrics_mod.CaseMetrics:
         """Per-case metrics, replayed from the Case timeline (see metrics.py)."""

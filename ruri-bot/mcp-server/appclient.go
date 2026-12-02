@@ -24,8 +24,10 @@ const caseIDPattern = `[A-Za-z0-9-]{3,64}`
 
 var caseIDRe = regexp.MustCompile(`^` + caseIDPattern + `$`)
 
-// allowedRoutes: method -> path patterns. Reads only, plus the logged policy search on a Case.
-// No route that writes a Case, records a decision, sends a message, or touches the core.
+// allowedRoutes: method -> path patterns. Reads, the logged policy search on a Case, and one
+// proposal route per write tool built (ADR 0008): a proposal changes nothing until an officer
+// approves it on the officer screen. The approve and reject routes are never listed here. No route
+// that records a decision, sends a message, or touches the core.
 var allowedRoutes = map[string][]*regexp.Regexp{
 	http.MethodGet: {
 		regexp.MustCompile(`^/v2/engine/cases/` + caseIDPattern + `$`),
@@ -34,6 +36,7 @@ var allowedRoutes = map[string][]*regexp.Regexp{
 	},
 	http.MethodPost: {
 		regexp.MustCompile(`^/v2/engine/cases/` + caseIDPattern + `/policy-search$`),
+		regexp.MustCompile(`^/v2/engine/cases/` + caseIDPattern + `/proposals/draft_loan_packet$`),
 	},
 }
 

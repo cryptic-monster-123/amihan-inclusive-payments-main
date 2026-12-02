@@ -1,9 +1,11 @@
 package main
 
-// RuriBot's MCP server (ADR 0005): the agent's only door to data. Six read tools, each a thin wrapper
-// over one app route. It holds no business logic: completeness, dates, amounts and matches come
-// from the app. Every call is written to the audit log; calls on a Case's core-banking and policy
-// routes are also logged on that Case's timeline by the app. Synthetic data only.
+// RuriBot's MCP server (ADR 0005): the agent's only door to data. Six read tools and one proposal
+// tool (draft_loan_packet, ADR 0008), each a thin wrapper over one app route. A proposal changes
+// nothing until a loan officer approves it on the officer screen; this server cannot approve. It
+// holds no business logic: completeness, dates, amounts and matches come from the app. Every call
+// is written to the audit log; calls on a Case's core-banking, policy and proposal routes are also
+// logged on that Case's timeline by the app. Synthetic data only.
 
 import (
 	"bufio"
@@ -117,6 +119,10 @@ func toolList() []Tool {
 		{"get_loan_history", "The Case borrower's loans from core banking, each cited by loan ID.", oneCase("The engine Case ID")},
 		{"get_deposit_summary", "The Case borrower's monthly deposits from core banking, each cited by deposit ID, account " +
 			"numbers masked.", oneCase("The engine Case ID")},
+		{"draft_loan_packet", "Propose drafting the loan packet for a Case, from its latest loan file. This only proposes: " +
+			"nothing changes until a loan officer approves it on the officer screen. Tell the officer it is waiting for " +
+			"them there. Never say it is done, and never treat a reply in chat as approval. Not a loan decision.",
+			oneCase("The engine Case ID")},
 	}
 }
 
@@ -142,7 +148,7 @@ func needCase(args map[string]any) (string, error) {
 func (s *Server) plan(tool string, args map[string]any) (*callPlan, map[string]any, error) {
 	logged := map[string]any{}
 	switch tool {
-	case "get_case", "check_completeness", "get_customer", "get_loan_history", "get_deposit_summary":
+	case "get_case", "check_completeness", "get_customer", "get_loan_history", "get_deposit_summary", "draft_loan_packet":
 		for k := range args {
 			if k != "case_id" {
 				return nil, logged, badInput("unknown argument " + k)
@@ -165,6 +171,11 @@ func (s *Server) plan(tool string, args map[string]any) (*callPlan, map[string]a
 			p.path += "/core/loans"
 		case "get_deposit_summary":
 			p.path += "/core/deposits"
+		case "draft_loan_packet": // ADR 0008: a proposal only; the app records it and waits for an officer
+			p.method, p.path, p.body = http.MethodPost, p.path+"/proposals/draft_loan_packet", map[string]any{}
+			p.shape = func(m map[string]any) map[string]any {
+				return pick(m, "case_id", "proposal_id", "tool", "status", "expires_at", "note")
+			}
 		}
 		return p, logged, nil
 	case "search_policy":
@@ -372,8 +383,9 @@ func (s *Server) handle(ctx context.Context, req rpcRequest) (any, *RPCError) {
 			"protocolVersion": version,
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
 			"serverInfo":      map[string]any{"name": serverName, "version": serverVersion},
-			"instructions": "RuriBot read tools for loan officers. Synthetic data only. Answer only from tool output " +
-				"and quote its citations. There is no tool to approve, decline or score: the officer decides.",
+			"instructions": "RuriBot tools for loan officers. Synthetic data only. Answer only from tool output " +
+				"and quote its citations. There is no tool to approve, decline or score: the officer decides. " +
+				"draft_loan_packet only proposes; a loan officer approves it on the officer screen, never in chat.",
 		}, nil
 	case "ping":
 		return map[string]any{}, nil

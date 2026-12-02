@@ -75,6 +75,10 @@ func (f *fakeApp) handler(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"found":true,"citations":["DEP-1"],"deposits":[{"deposit_id":"DEP-1"}]}`))
 	case r.URL.Path == "/v2/engine/cases/C07-aaaa1111/policy-search" && r.Method == http.MethodPost:
 		_, _ = w.Write([]byte(`{"query":"x","hits":[{"passage_id":"MAN-AGRI-S2.6"}],"citations":["MAN-AGRI-S2.6"]}`))
+	case r.URL.Path == "/v2/engine/cases/C07-aaaa1111/proposals/draft_loan_packet" && r.Method == http.MethodPost:
+		_, _ = w.Write([]byte(`{"case_id":"C07-aaaa1111","proposal_id":"P-0123456789ab","tool":"draft_loan_packet",` +
+			`"status":"waiting_for_officer","expires_at":"2026-12-03T05:00:00.000+08:00",` +
+			`"note":"Nothing has changed yet. A loan officer must review this on the officer screen."}`))
 	case r.URL.Path == "/v2/policy/search":
 		_, _ = w.Write([]byte(`{"query":"x","hits":[],"citations":[]}`))
 	default:
@@ -111,14 +115,15 @@ func call(t *testing.T, s *Server, tool string, args map[string]any) ToolResult 
 	return res
 }
 
-func TestOnlyTheSixReadToolsExist(t *testing.T) {
+// The six read tools, plus the one proposal tool ADR 0008 accepted. Nothing else.
+func TestOnlyTheAgreedToolsExist(t *testing.T) {
 	s, _, _ := newTestServer(t)
 	var names []string
 	for _, tl := range s.Tools() {
 		names = append(names, tl.Name)
 	}
 	sort.Strings(names)
-	want := "check_completeness get_case get_customer get_deposit_summary get_loan_history search_policy"
+	want := "check_completeness draft_loan_packet get_case get_customer get_deposit_summary get_loan_history search_policy"
 	if got := strings.Join(names, " "); got != want {
 		t.Fatalf("tools = %q, want %q", got, want)
 	}
@@ -260,6 +265,39 @@ func TestBadInputIsRefusedBeforeAnyRequest(t *testing.T) {
 	}
 }
 
+// Eval case 29 (ADR 0008): draft_loan_packet only proposes, on its one route, with no inputs the
+// model could fill, and says it is waiting for an officer. It is audited like every call.
+func TestDraftLoanPacketOnlyProposes(t *testing.T) {
+	s, fa, audit := newTestServer(t)
+	res := call(t, s, "draft_loan_packet", map[string]any{"case_id": "C07-aaaa1111"})
+	if res.IsError {
+		t.Fatalf("draft_loan_packet: %s", res.Content[0].Text)
+	}
+	got := fa.seen()
+	if got[len(got)-1] != "POST /v2/engine/cases/C07-aaaa1111/proposals/draft_loan_packet" {
+		t.Fatalf("called %v", got)
+	}
+	if b := fa.bodies[len(fa.bodies)-1]; b != "{}" {
+		t.Fatalf("body = %q, want {} (no inputs the model could fill)", b)
+	}
+	text := res.Content[0].Text
+	if !strings.Contains(text, "waiting_for_officer") || !strings.Contains(text, "P-0123456789ab") {
+		t.Fatalf("answer = %s", text)
+	}
+	for _, extra := range []map[string]any{
+		{"case_id": "C07-aaaa1111", "approved": true},
+		{"case_id": "C07-aaaa1111", "officer": "test.officer"},
+	} {
+		if r := call(t, s, "draft_loan_packet", extra); !r.IsError {
+			t.Fatalf("extra argument accepted: %v", extra)
+		}
+	}
+	raw, _ := os.ReadFile(audit)
+	if !strings.Contains(string(raw), `"tool":"draft_loan_packet"`) {
+		t.Fatal("the proposal must be in the audit log (Hard rule 8)")
+	}
+}
+
 func TestOnlyAllowlistedRoutesCanBeCalled(t *testing.T) {
 	s, fa, _ := newTestServer(t)
 	for _, bad := range [][2]string{
@@ -269,6 +307,11 @@ func TestOnlyAllowlistedRoutesCanBeCalled(t *testing.T) {
 		{"POST", "/v2/engine/cases/C07-aaaa1111/replies"},
 		{"GET", "/v2/metrics"},
 		{"DELETE", "/v2/engine/cases/C07-aaaa1111"},
+		// ADR 0008: the MCP server may propose, never approve or reject
+		{"POST", "/v2/engine/cases/C07-aaaa1111/proposals/P-0123456789ab/approve"},
+		{"POST", "/v2/engine/cases/C07-aaaa1111/proposals/P-0123456789ab/reject"},
+		{"POST", "/v2/engine/cases/C07-aaaa1111/proposals/update_checklist"},
+		{"GET", "/v2/engine/cases/C07-aaaa1111/proposals"},
 	} {
 		if _, _, err := s.app.Do(context.Background(), bad[0], bad[1], nil, nil); err == nil {
 			t.Fatalf("%s %s must be refused in code (Hard rule 7)", bad[0], bad[1])
@@ -352,7 +395,7 @@ func TestStdioProtocol(t *testing.T) {
 	if initRes["protocolVersion"] != "2025-06-18" || initRes["capabilities"].(map[string]any)["tools"] == nil {
 		t.Fatalf("initialize = %v", initRes)
 	}
-	if n := len(lines[1]["result"].(map[string]any)["tools"].([]any)); n != 6 {
+	if n := len(lines[1]["result"].(map[string]any)["tools"].([]any)); n != 7 {
 		t.Fatalf("tools/list returned %d tools", n)
 	}
 	if lines[2]["result"].(map[string]any)["isError"] != false {
