@@ -1201,10 +1201,20 @@ def engine_propose_draft_loan_packet(request: Request, case_id: str, body: Optio
     approves or rejects it on the officer screen."""
     eng, _ = _engine()
     p = _engine_call(eng.propose_action, case_id, "draft_loan_packet", {}, _signed_in(request))
+    # The assistant repeats this note to the officer, so it is in plain words: "proposed", never
+    # "ready" or "done" (first Telegram run of H23 said "is ready"), and a readable expiry.
     return {"case_id": case_id, "proposal_id": p["proposal_id"], "tool": p["tool"], "status": "waiting_for_officer",
             "expires_at": p["expires_at"],
-            "note": "Nothing has changed yet. A loan officer must review this on the officer screen; "
-                    "a reply in chat does not count."}
+            "note": "Proposed, not done yet. The draft loan packet does not exist until a loan officer approves "
+                    "it on the officer screen. Nothing has changed. Waiting for a loan officer; "
+                    f"expires {_plain_time(p['expires_at'])}. A reply in chat does not count as approval."}
+
+
+def _plain_time(iso: str) -> str:
+    """2026-12-03T09:50:40.194+08:00 -> 3 Dec 2026, 9:50 am (PH time)."""
+    from lookup import PH_TZ
+    d = datetime.fromisoformat(iso).astimezone(PH_TZ)
+    return f"{d.day} {d:%b %Y}, {d.hour % 12 or 12}:{d:%M} {'am' if d.hour < 12 else 'pm'} (PH time)"
 
 
 @app.get("/v2/engine/cases/{case_id}/proposals")

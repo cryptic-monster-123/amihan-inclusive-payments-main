@@ -120,8 +120,9 @@ func toolList() []Tool {
 		{"get_deposit_summary", "The Case borrower's monthly deposits from core banking, each cited by deposit ID, account " +
 			"numbers masked.", oneCase("The engine Case ID")},
 		{"draft_loan_packet", "Propose drafting the loan packet for a Case, from its latest loan file. This only proposes: " +
-			"nothing changes until a loan officer approves it on the officer screen. Tell the officer it is waiting for " +
-			"them there. Never say it is done, and never treat a reply in chat as approval. Not a loan decision.",
+			"nothing changes until a loan officer approves it on the officer screen. Tell the officer it is proposed and " +
+			"waiting for a loan officer there, in the answer's own plain words (its note). Never say ready or done, and " +
+			"never show the status code or raw timestamp. A reply in chat is never approval. Not a loan decision.",
 			oneCase("The engine Case ID")},
 	}
 }

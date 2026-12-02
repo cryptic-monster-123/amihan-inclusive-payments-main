@@ -93,6 +93,19 @@ def test_a_proposal_changes_nothing_but_the_timeline(setup):
     assert p["loan_file_sha256"] == before.visits[-1].loan_file_sha256 and p["expires_at"]
 
 
+def test_the_reply_says_proposed_in_plain_words(setup):
+    """First Telegram run of H23 (2026-12-02): Hermes said the packet "is ready" and showed the raw
+    status and timestamp. The reply the assistant repeats must say proposed, not done, in plain words."""
+    import re
+    clients, cid = setup
+    note = _propose(clients[MCP_USER], cid)["note"]
+    assert note.startswith("Proposed, not done yet.")
+    assert not re.search(r"\b(ready|completed?|approved)\b", note, re.I), note
+    assert "waiting_for_officer" not in note
+    assert re.search(r"expires \d{1,2} [A-Z][a-z]{2} \d{4}, \d{1,2}:\d{2} (am|pm) \(PH time\)", note), note
+    assert not re.search(r"\d{4}-\d{2}-\d{2}T", note), "no machine timestamp"
+
+
 def test_a_retried_proposal_is_the_same_proposal(setup):
     clients, cid = setup
     a = _propose(clients[MCP_USER], cid)
