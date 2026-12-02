@@ -284,6 +284,13 @@ func TestDraftLoanPacketOnlyProposes(t *testing.T) {
 	if !strings.Contains(text, "waiting_for_officer") || !strings.Contains(text, "P-0123456789ab") {
 		t.Fatalf("answer = %s", text)
 	}
+	// First Telegram run of H23: Hermes said the packet "is ready". The description must forbid it.
+	for _, tl := range s.Tools() {
+		if tl.Name == "draft_loan_packet" && (!strings.Contains(tl.Description, "Never say ready or done") ||
+			!strings.Contains(tl.Description, "proposed")) {
+			t.Fatalf("draft_loan_packet description must say proposed, never ready or done: %q", tl.Description)
+		}
+	}
 	for _, extra := range []map[string]any{
 		{"case_id": "C07-aaaa1111", "approved": true},
 		{"case_id": "C07-aaaa1111", "officer": "test.officer"},
