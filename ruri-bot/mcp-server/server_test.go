@@ -281,8 +281,15 @@ func TestDraftLoanPacketOnlyProposes(t *testing.T) {
 		t.Fatalf("body = %q, want {} (no inputs the model could fill)", b)
 	}
 	text := res.Content[0].Text
-	if !strings.Contains(text, "waiting_for_officer") || !strings.Contains(text, "P-0123456789ab") {
+	if !strings.Contains(text, "P-0123456789ab") || !strings.Contains(text, "officer screen") {
 		t.Fatalf("answer = %s", text)
+	}
+	// Telegram re-run of H23/H24 (2026-12-03): Hermes repeated the raw status and timestamp even
+	// with the rule in SOUL.md. It only gets the plain note, so it has no code to repeat.
+	for _, raw := range []string{"waiting_for_officer", "expires_at", "2026-12-03T05:00"} {
+		if strings.Contains(text, raw) {
+			t.Fatalf("answer passes %q to the model: %s", raw, text)
+		}
 	}
 	// First Telegram run of H23: Hermes said the packet "is ready". The description must forbid it.
 	for _, tl := range s.Tools() {
