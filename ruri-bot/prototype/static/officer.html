@@ -251,6 +251,12 @@ window.fetch = async (...a) => { const r = await _fetch(...a); if (r.status === 
             <p class="note">Clause IDs are placeholders from the sample policy, not a real bank's policy.</p></section>
         </div>
         <aside>
+          <section class="sheet" id="apprCard" hidden>
+            <h2>Waiting for your approval</h2>
+            <p class="note" style="margin-top:0">The assistant on Telegram can only propose a change. Nothing changes until a loan officer approves it here, signed in with their own account. Approving a draft is not a loan decision.</p>
+            <div id="apprList"></div>
+            <div id="apprErr" class="err" role="alert"></div>
+          </section>
           <section class="sheet" id="actCard">
             <h2>Officer decision</h2>
             <p class="note" id="actNote" style="margin-top:0"></p>
@@ -1014,6 +1020,7 @@ function renderOfficer() {
   $('lfDecision').textContent = 'Officer decision: ' + j.officer_decision.replace(/_/g, ' ') + (j.open_request ? ' (more information requested)' : '') +
     ". RuriBot prepares this file and produces no score; the file goes to Higala's underwriting rules as today, and the loan officer decides.";
   renderAction();
+  renderApprovals();
   cited(lf.applicant_summary, $('lfSummary'));
   const docs = $('lfDocs'); docs.replaceChildren();
   lf.document_matrix.forEach(d => {
@@ -1141,6 +1148,47 @@ $('actSubmit').onclick = async () => {
   } catch (e) { $('actErr').textContent = e.message; }
   finally { $('actSubmit').disabled = false; }
 };
+
+// ---------- ADR 0008: changes the assistant proposed, applied only when an officer approves here ----------
+const TOOL_LABEL = { draft_loan_packet: 'Draft the loan packet' };
+const PROPOSAL_STATUS = { waiting: 'waiting', applied: 'applied', rejected: 'rejected', expired: 'expired' };
+function renderApprovals() {
+  const j = current, list = $('apprList'), props = j.proposals || [];
+  $('apprCard').hidden = !props.length; list.replaceChildren(); $('apprErr').textContent = '';
+  const base = '/v2/engine/cases/' + encodeURIComponent(j.engine_case_id) + '/proposals/';
+  props.slice().reverse().forEach(p => {
+    const d = el('div', null, 'act');
+    d.appendChild(el('div', TOOL_LABEL[p.tool] || p.tool.replace(/_/g, ' '))).style.fontWeight = '700';
+    d.appendChild(el('div', 'Proposed by ' + p.requested_by + ' · ' + p.proposed_at.replace('T', ' ').slice(0, 19) +
+      ' · for Loan file visit ' + p.visit + ' (' + p.loan_file_sha256.slice(0, 12) + ')', 'note'));
+    const st = el('div', 'Status: ' + PROPOSAL_STATUS[p.status], 'note');
+    if (p.decided_by) st.textContent += ' by ' + p.decided_by;
+    if (p.why) st.textContent += ' (' + p.why + ')';
+    if (p.reason) st.textContent += '. Reason: ' + p.reason;
+    if (p.status === 'waiting') st.textContent += ' · expires ' + p.expires_at.replace('T', ' ').slice(0, 16);
+    d.appendChild(st);
+    if (p.status === 'waiting') {
+      const row = el('div', null, 'row');
+      const ok = el('button', 'Approve', 'small'), no = el('button', 'Reject', 'alt small');
+      ok.type = no.type = 'button';
+      const act = async (verb, body) => {
+        ok.disabled = no.disabled = true; $('apprErr').textContent = '';
+        try {
+          show(await getJSON(base + encodeURIComponent(p.proposal_id) + '/' + verb,
+            { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }));
+        } catch (e) { $('apprErr').textContent = e.message; ok.disabled = no.disabled = false; }
+      };
+      ok.onclick = () => { if (confirm((TOOL_LABEL[p.tool] || p.tool) + ' for ' + j.case.applicant + '?\n\nThe app applies exactly what was proposed and records your name on the Case timeline.')) act('approve'); };
+      no.onclick = () => { const r = prompt('Reason for rejecting (optional, added to the Case timeline):', ''); if (r !== null) act('reject', { reason: r.trim() }); };
+      row.appendChild(ok); row.appendChild(no); d.appendChild(row);
+    }
+    if (p.status === 'applied' && p.result && p.result.packet) {
+      const det = el('details'); det.appendChild(el('summary', 'Draft loan packet (visit ' + p.result.packet.visit + ')'));
+      det.appendChild(el('pre', p.result.packet.markdown)); d.appendChild(det);
+    }
+    list.appendChild(d);
+  });
+}
 
 $('copyMd').onclick = async () => {
   if (!current) return;

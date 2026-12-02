@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-12-02
 ---
 # Hermes proposes a change; the officer approves it on the teller screen; only then does the app apply it
@@ -13,8 +13,8 @@ that approval travels. This ADR decides that path. It builds no tool.
 ## Decision
 
 1. **A write tool only proposes.** Each write tool call creates a pending action on the Case
-   timeline (`action_proposed`): the tool name, its inputs, who asked (the officer named in
-   Telegram, as passed by the MCP server), and a hash of the exact inputs. Nothing else changes.
+   timeline (`action_proposed`): the tool name, its inputs, who asked (the account the MCP
+   server signs in with), and a hash of the exact inputs. Nothing else changes.
    The tool answers "waiting for officer approval on the officer screen", never "done".
 2. **The officer approves on the teller screen.** The officer screen shows a "Pending approvals"
    list per Case with Approve and Reject. Approving applies exactly the proposed inputs (checked
@@ -58,12 +58,14 @@ that approval travels. This ADR decides that path. It builds no tool.
   panel on the officer screen.
 - The MCP server gets one new write route per tool, added to its allowlist only when that tool is
   built. The approve and reject routes are never added.
-- Until per-officer identity exists, the proposal records the officer name the MCP server passes;
-  the approval is recorded under the officer's own signed-in account, which is the one that counts.
+- Until per-officer identity exists, the proposal records the account the MCP server signs in with
+  (`hermes-demo`); the approval is recorded under the officer's own signed-in account, which is the
+  one that counts.
 - Eval cases, one per piece: proposal changes nothing; approval applies exactly the proposed
   inputs; the MCP account cannot approve; a chat "yes" approves nothing; expired and stale
   proposals are never applied.
 
 ## Acceptance
 
-Proposed. Needs the team's review before any write tool is built.
+Accepted by Jhonar on 2026-12-02 for the demo, on the team's behalf. The team reviews it in the
+pull request that builds the first tool (`draft_loan_packet`).

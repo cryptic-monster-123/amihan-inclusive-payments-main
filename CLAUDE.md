@@ -1,6 +1,6 @@
 # CLAUDE.md — RuriBot: Loan File Assembly Agent (Idea A)
 
-**Team notes version 3.5 · 2 Dec 2026** (by Aed; 3.2-3.5 edits by Jhonar). If a teammate asks which version you have, answer with this line.
+**Team notes version 3.6 · 2 Dec 2026** (by Aed; 3.2-3.6 edits by Jhonar). If a teammate asks which version you have, answer with this line.
 
 ---
 
@@ -76,9 +76,9 @@ Preserve existing RuriBot demo functionality while organizing new code cleanly i
 *(Updated in 3.4.)* Design: ADR 0005 (`docs/adr/0005-hermes-telegram-officer-runtime.md`, accepted 2026-12-02, with its recorded decisions). Setup: `docs/hermes/ec2-setup.md`. The connection guide in the separate my-mvp project is not this project's setup guide. In short:
 
 - **Hermes Agent** (one EC2 box) is an **officer assistant** on Telegram (ADR 0005). It does not run the loan-file loop (ADR 0001 stands), does not talk to borrowers (no SMS channel yet), and does not record decisions. Allowlisted officers only. Its own tools (terminal, files, code, browser, web, memory, skills, delegation, cron) are off. Its API server is off, so no inbound port is open. Skill and `SOUL.md` edits need sign-off. Model: Solar Mini 4 (ADR 0005 decision 1). Outbound traffic only to Solar Mini 4's API provider, Telegram and the app's Vercel URL.
-- **Our MCP server (Go, `ruri-bot/mcp-server`)** is the agent's only door to data. It holds no business logic; it wraps the app's routes, writes every call to its audit log, and its core-banking reads and Case policy searches are logged on the Case timeline. Built: the six read tools (eval case 24). Demo access signs in as one officer account (ADR 0005 decision 2).
+- **Our MCP server (Go, `ruri-bot/mcp-server`)** is the agent's only door to data. It holds no business logic; it wraps the app's routes, writes every call to its audit log, and its core-banking reads and Case policy searches are logged on the Case timeline. Built: the six read tools (eval case 24) and `draft_loan_packet` (ADR 0008, eval case 29; added in 3.6). Demo access signs in as one officer account (ADR 0005 decision 2).
   - Read: `get_customer`, `get_loan_history`, `get_deposit_summary`, `search_policy`, `get_case`, `check_completeness`, `extract_document`.
-  - Write, officer-approved: `attach_document`, `update_checklist`, `draft_loan_packet`, `queue_borrower_sms`.
+  - Write, officer-approved: `attach_document`, `update_checklist`, `draft_loan_packet`, `queue_borrower_sms`. ADR 0008 (accepted for the demo): a write tool only proposes; a loan officer approves it on the officer screen, never in chat and never as the MCP account; then the app applies it. Built one at a time in that ADR's order.
   - **No tool for:** approve, decline, score, or writing to the core.
 - **Cron:** 1am core import (plain script, no AI), 7am officer digest (`GET /v2/cron/digest`), 2pm chaser list (`GET /v2/cron/chaser`). Plain scheduled routes, no model, not run by Hermes. Digests list facts only; no ranking.
 - **Officer decision** stays on the teller screen (browser), through the existing officer-decision endpoint. The MCP server never proxies it.

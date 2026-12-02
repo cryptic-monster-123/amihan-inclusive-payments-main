@@ -483,7 +483,7 @@ import shutil  # noqa: E402
 import tempfile  # noqa: E402
 from typing import Literal, Optional  # noqa: E402
 
-from pydantic import BaseModel, Field  # noqa: E402
+from pydantic import BaseModel, ConfigDict, Field  # noqa: E402
 
 SAMPLES_20 = BASE / "samples_20"
 V2_LANGS = ("en", "tl", "ceb", "taglish", "ilo", "hil")
@@ -841,6 +841,8 @@ def _engine_view(st) -> JSONResponse:
     return _guard(payload, officer={"officer_decision": st.officer_decision,
                                     "officer_actions": list(st.officer_actions), "open_request": st.open_request,
                                     "application": st.application, **_follow_ups_for(st),
+                                    # ADR 0008: write-tool proposals, for officers only
+                                    "proposals": list(st.proposals) if _is_officer() else [],
                                     "replies": _replies_for(st), "replies_for_officer": st.replies_for_officer,
                                     "metrics": eng.metrics(st.case_id).model_dump(mode="json")})
 
@@ -1162,6 +1164,67 @@ def engine_core_lookup(case_id: str, what: Literal["customer", "loans", "deposit
         raise HTTPException(401, "Sign in as a loan officer to use this.")
     eng, _ = _engine()
     return _engine_call(eng.officer_core_lookup, case_id, officer, what)
+
+
+# ---------- ADR 0008: write tools propose; an officer approves on the officer screen ----------
+# Officer-only (gate.py). Hermes (through the MCP server) may only propose: the approve and reject
+# routes are not in the MCP server's allowlist, and are refused here from its account.
+
+def _service_accounts() -> set[str]:
+    """Accounts that act for the agent (the MCP server's sign-in). Default: hermes-demo. An empty
+    setting falls back to the default, so a blank copy of .env.example never turns the guard off."""
+    raw = os.environ.get("RURIBOT_SERVICE_ACCOUNTS", "")
+    return {a.strip().lower() for a in raw.split(",") if a.strip()} or {"hermes-demo"}
+
+
+def _approving_officer(request: Request) -> str:
+    who = _signed_in(request)
+    if who.lower() in _service_accounts():
+        log.warning("proposals: approve/reject refused for service account %s", who)
+        raise HTTPException(403, "This account acts for the assistant. Only a loan officer can approve or reject, "
+                                 "on the officer screen.")
+    return who
+
+
+class NoInputs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class RejectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field("", max_length=500)
+
+
+@app.post("/v2/engine/cases/{case_id}/proposals/draft_loan_packet")
+def engine_propose_draft_loan_packet(request: Request, case_id: str, body: Optional[NoInputs] = None):
+    """The MCP tool draft_loan_packet: records a proposal and changes nothing else. An officer
+    approves or rejects it on the officer screen."""
+    eng, _ = _engine()
+    p = _engine_call(eng.propose_action, case_id, "draft_loan_packet", {}, _signed_in(request))
+    return {"case_id": case_id, "proposal_id": p["proposal_id"], "tool": p["tool"], "status": "waiting_for_officer",
+            "expires_at": p["expires_at"],
+            "note": "Nothing has changed yet. A loan officer must review this on the officer screen; "
+                    "a reply in chat does not count."}
+
+
+@app.get("/v2/engine/cases/{case_id}/proposals")
+def engine_proposals(case_id: str):
+    eng, _ = _engine()
+    st = _engine_call(eng.get, case_id)
+    return {"case_id": case_id, "proposals": list(st.proposals)}
+
+
+@app.post("/v2/engine/cases/{case_id}/proposals/{proposal_id}/approve")
+def engine_proposal_approve(request: Request, case_id: str, proposal_id: str):
+    eng, _ = _engine()
+    return _engine_view(_engine_call(eng.apply_proposal, case_id, proposal_id, _approving_officer(request)))
+
+
+@app.post("/v2/engine/cases/{case_id}/proposals/{proposal_id}/reject")
+def engine_proposal_reject(request: Request, case_id: str, proposal_id: str, body: Optional[RejectRequest] = None):
+    eng, _ = _engine()
+    return _engine_view(_engine_call(eng.refuse_proposal, case_id, proposal_id, _approving_officer(request),
+                                     (body.reason if body else "")))
 
 
 @app.get("/v2/chaser-list")
